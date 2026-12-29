@@ -350,9 +350,14 @@ export class Publisher {
     sourcePath: string,
   ): Promise<{ content: string; uploadedUrls: string[]; failed: string[] }> {
     // Wiki-style embeds: ![[filename.ext]], ![[filename.ext#anchor|alt|300x200]]
-    // or markdown images: ![alt](path)
-    const pattern =
-      /!\[\[([^\]|#]+\.(?:png|jpg|jpeg|gif|webp|svg))(?:#[^\]|]*)?((?:\|[^\]|]*)*)\]\]|!\[([^\]]*)\]\(([^)]+\.(?:png|jpg|jpeg|gif|webp|svg))\)/gi;
+    // or markdown images: ![alt](path "title"), ![alt](<path>)
+    const ext = "\\.(?:png|jpe?g|gif|webp|svg|avif|bmp)";
+    const pattern = new RegExp(
+      `!\\[\\[([^\\]|#\\n]+${ext})(?:#[^\\]|]*)?((?:\\|[^\\]|]*)*)\\]\\]` +
+      `|!\\[([^\\]]*)\\]\\([ \\t]*(?:<([^>\\n]+${ext})>|((?:[^()<>\\n]|\\([^()\\n]*\\))+?${ext}))` +
+      `([ \\t]+(?:"[^"\\n]*"|'[^'\\n]*'|\\([^()\\n]*\\)))?[ \\t]*\\)`,
+      "gi",
+    );
 
     const uploads = new Map<string, string | null>();
     const failed: string[] = [];
@@ -360,9 +365,9 @@ export class Publisher {
     let last = 0;
 
     for (const match of body.matchAll(pattern)) {
-      const [whole, wikiPath, wikiParts, mdAlt, mdPath] = match;
+      const [whole, wikiPath, wikiParts, mdAlt, mdAngled, mdPlain, title] = match;
       const isWiki = wikiPath !== undefined;
-      const path = (isWiki ? wikiPath : mdPath).trim();
+      const path = (wikiPath ?? mdAngled ?? mdPlain).trim();
       // Already remote: https://…, //host/… or a path on the blog itself
       if (!isWiki && /^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(path)) continue;
 
@@ -386,7 +391,7 @@ export class Publisher {
         .join("|")
         .trim();
       content += body.slice(last, match.index);
-      content += `![${alt || (isWiki ? path : "")}](${url})`;
+      content += `![${alt || (isWiki ? path : "")}](${url}${title ?? ""})`;
       last = (match.index ?? 0) + whole.length;
     }
     content += body.slice(last);
@@ -626,6 +631,8 @@ export class Publisher {
       gif: "image/gif",
       webp: "image/webp",
       svg: "image/svg+xml",
+      avif: "image/avif",
+      bmp: "image/bmp",
     };
     return map[ext.toLowerCase()] ?? "application/octet-stream";
   }

@@ -96,6 +96,9 @@ test("image references", async () => {
     ["![[a.png|Ein Bild|300]]", "![Ein Bild](https://x.test/m.png)"],
     ["![alt|300](img/a.png)", "![alt](https://x.test/m.png)"],
     ["![](../img/my%20pic.png)", "![](https://x.test/m.png)"],
+    ['![x](<img/my pic.png> "T")', '![x](https://x.test/m.png "T")'],
+    ["![r](https://y.test/==a==.png)", "![r](https://y.test/==a==.png)"],
+    ["![r](/images/==a==.png)", "![r](/images/==a==.png)"],
     ["![r](https://y.test/r.png)", "![r](https://y.test/r.png)"],
     ["![r](/images/r.png)", "![r](/images/r.png)"],
   ];
@@ -110,7 +113,10 @@ test("an image used twice is uploaded once", async () => {
 });
 test("a failed or missing image stops the publish", async () => {
   mediaStatus = 500;
-  for (const body of ["![[a.png]]", "![[none.png]]", "![x](none.png)"]) {
+  for (const body of [
+    "![[a.png]]", "![[none.png]]", "![x](none.png)", '![x](none.png "title")', "![x](<none.png>)",
+    "![x](img(1)/none.png)", "---\nmp-url: https://x.test/p\n---\n![x](none.png 'title')",
+  ]) {
     const { result, writes } = await publish(body);
     expect(result.success).toBe(false);
     expect(result.error).toContain(body.includes("none") ? "none.png" : "a.png");
@@ -126,4 +132,33 @@ test("post-status", async () => {
   sent.length = 0;
   expect((await publish("---\nmp-url: https://x.test/p\npost-status: draft\n---\na")).request.replace["post-status"])
     .toEqual(["draft"]);
+});
+
+test("text that only looks like code does not shield a comment", async () => {
+  for (const [input, output] of [
+    ["\\` %%s%% \\`", "\\`  \\`"],
+    ["```code```\n\n%%s%%", "```code```"],
+    ["> `a\n>\n> %%s%% `", "> `a\n>\n>  `"],
+    ["a ` b\n- %%s%% `", "a ` b\n-  `"],
+    ["# a `\n%%s%% `", "# a `\n `"],
+    ["`a\nb` %%s%% `c`", "`a\nb`  `c`"],
+    ["> ```\n> a\n\n%%s%% b", "> ```\n> a\n\n b"],
+    ["- ```\n  a\n\n%%s%% b", "- ```\n  a\n\n b"],
+    ["x\n\n    ```\n%%s%% b", "x\n\n    ```\n b"],
+    ["```\r\na\r\n```\r\n%%s%%b", "```\r\na\r\n```\r\nb"],
+  ]) expect(await content(input)).toBe(output);
+});
+test("code in lists and with odd fences is sent as written", async () => {
+  for (const code of [
+    "- ```\n  example\n\n  ![[a.png]] %%x%%\n  ```",
+    "1. a\n\n   ```\n   %%x%%\n   ```",
+    "- a\n\n    ```\n    %%x%%\n    ```",
+    "```\n```~\n%%literal%%\n```",
+    "a `b\n%%c%%` d",
+  ]) expect(await content(code)).toBe(code);
+  expect(uploads).toEqual([]);
+});
+test("highlights around URLs", async () => {
+  expect(await content("==siehe https://x.test==.")).toBe("<mark>siehe https://x.test</mark>.");
+  expect(await content("==[a](https://x.test/?q==)==")).toBe("<mark>[a](https://x.test/?q==)</mark>");
 });
