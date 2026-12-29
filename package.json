@@ -11,10 +11,12 @@
   "keywords": ["obsidian", "micropub", "indieweb", "indiekit"],
   "license": "MIT",
   "devDependencies": {
+    "@types/markdown-it": "^14.0.0",
     "@types/node": "^20.0.0",
     "@types/qrcode": "^1.5.5",
     "builtin-modules": "^4.0.0",
     "esbuild": "^0.25.0",
+    "markdown-it": "^14.1.1",
     "obsidian": "latest",
     "tslib": "^2.6.0",
     "typescript": "^5.0.0"

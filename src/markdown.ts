@@ -1,141 +1,199 @@
 /**
  * markdown.ts — turns Obsidian-only Markdown into Markdown a blog can render.
+ *
+ * markdown-it decides what is code and what is an image, so this file agrees
+ * with a CommonMark renderer instead of guessing with patterns of its own.
  */
+
+import MarkdownIt from "markdown-it";
+
+const md = new MarkdownIt({ html: true });
+
+// Record where each code span sits in the text that is being parsed
+let inlineSource = "";
+let codeSpans: Array<[number, number]> = [];
+type InlineRule = Parameters<typeof md.inline.ruler.at>[1];
+const backticks = (md.inline.ruler as unknown as {
+  __rules__: Array<{ name: string; fn: InlineRule }>;
+}).__rules__.find((rule) => rule.name === "backticks")!.fn;
+md.inline.ruler.at("backticks", (state, silent) => {
+  const start = state.pos;
+  const matched = backticks(state, silent);
+  // An opener without a closer also matches, as plain text
+  const run = /^`+/.exec(state.src.slice(start, start + 1000))?.[0].length ?? 0;
+  if (matched && state.src === inlineSource && state.pos > start + run) {
+    codeSpans.push([start, state.pos]);
+  }
+  return matched;
+});
+
+const blocks = new MarkdownIt({ html: true });
+blocks.core.ruler.enableOnly(["normalize", "block"]);
+
+/** Source ranges of all code in `body`, in order. */
+function findCode(body: string): Array<[number, number]> {
+  // Same line breaks as markdown-it, so its line numbers fit
+  const lines: Array<{ start: number; text: string }> = [];
+  let start = 0;
+  for (const m of body.matchAll(/\r\n?|\n/g)) {
+    lines.push({ start, text: body.slice(start, m.index) });
+    start = m.index! + m[0].length;
+  }
+  lines.push({ start, text: body.slice(start) });
+
+  const ranges: Array<[number, number]> = [];
+  const env = {};
+  let row = 0; // line of the current table row
+  let cell = 0; // where to look for the next cell in that row
+
+  for (const token of blocks.parse(body, env)) {
+    if (token.type === "tr_open" && token.map) {
+      row = token.map[0];
+      cell = 0;
+    }
+    if ((token.type === "fence" || token.type === "code_block") && token.map) {
+      const last = lines[Math.min(token.map[1], lines.length) - 1];
+      ranges.push([lines[token.map[0]].start, last.start + last.text.length]);
+    }
+    if (token.type !== "inline" || !token.content) continue;
+
+    // Where each line of the block's text starts in the source. Without quote
+    // and list markers it is the end of its line, or one cell of a table row.
+    const parts = token.content.split("\n");
+    const offsets = parts.map((part, i) => {
+      if (!token.map) {
+        const at = lines[row].text.indexOf(part, cell);
+        if (at !== -1) cell = at + part.length;
+        return at === -1 ? -1 : lines[row].start + at;
+      }
+      const line = lines[token.map[0] + i];
+      if (!line) return -1;
+      const text = line.text.trimEnd();
+      const at = text.endsWith(part.trimEnd())
+        ? text.length - part.trimEnd().length
+        : text.indexOf(part);
+      return at === -1 ? -1 : line.start + at;
+    });
+    // Text that cannot be located is not treated as code: comments in it go
+    if (offsets.includes(-1) || !token.content.includes("`")) continue;
+
+    inlineSource = token.content;
+    codeSpans = [];
+    md.inline.parse(token.content, md, env, []);
+    const partStarts: number[] = [];
+    parts.reduce((sum, part) => (partStarts.push(sum), sum + part.length + 1), 0);
+    const toSource = (pos: number) => {
+      let lo = 0;
+      let hi = partStarts.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (partStarts[mid] <= pos) lo = mid;
+        else hi = mid - 1;
+      }
+      return offsets[lo] + pos - partStarts[lo];
+    };
+    for (const [from, to] of codeSpans) {
+      ranges.push([toSource(from), toSource(to - 1) + 1]);
+    }
+  }
+
+  // Link labels are read twice, so drop repeats and nested ranges
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  let end = -1;
+  return ranges.filter(([from, to]) => from >= end && ((end = to), true));
+}
 
 const HOLD_OPEN = "\uE000";
 const HOLD_CLOSE = "\uE001";
-const URL_OPEN = "\uE002";
-const URL_CLOSE = "\uE003";
-
-/** Split a line into its quote depth, indentation and remaining text. */
-function parseLine(line: string): { quotes: number; indent: number; rest: string } {
-  let quotes = 0;
-  let rest = line;
-  for (let m; (m = rest.match(/^ {0,3}>[ ]?/)); quotes++) rest = rest.slice(m[0].length);
-  const space = rest.match(/^[ \t]*/)![0];
-  return {
-    quotes,
-    indent: space.replace(/\t/g, "    ").length,
-    rest: rest.slice(space.length),
-  };
-}
-
-const LIST_MARKER = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)/;
-// A backtick fence may not have backticks in its info string: ```x``` is inline
-const FENCE = /^(`{3,}(?=[^`]*$)|~{3,})/;
-// Lines that cannot continue the paragraph above them
-const NEW_BLOCK = /^(?:$|[-*+](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$)|#{1,6}(?:[ \t]|$)|`{3}|~{3}|\||<|=+[ \t]*$|(?:[-*_][ \t]*){3,}$)/;
 
 /**
  * Remove %%comments%% and swap code for placeholders, so later steps neither
  * publish private text nor rewrite code samples. `restore` puts the code back.
  *
  * Whichever starts first wins: a comment that contains code is removed whole,
- * code that contains %% is kept. Where it is unclear whether something is code,
- * the scan decides against it, so that a comment is removed rather than sent.
+ * code that contains %% is kept. An unclosed comment runs to the end.
  */
 export function protectCode(body: string): {
   text: string;
   restore: (s: string) => string;
 } {
-  const held: string[] = [];
-  const hold = (code: string) =>
-    `${HOLD_OPEN}${held.push(code) - 1}${HOLD_CLOSE}`;
-  const lineEnd = (from: number) => {
-    const n = body.indexOf("\n", from);
-    return n === -1 ? body.length : n;
-  };
-  const lineAt = (from: number) =>
-    body.slice(from, lineEnd(from)).replace(/\r$/, "");
+  let text = body;
+  let code = findCode(text);
 
-  let out = "";
-  let pos = 0;
-  let listIndent = 0; // content column of the list item we are in
-
-  while (pos < body.length) {
-    if (pos === 0 || body[pos - 1] === "\n") {
-      const line = parseLine(lineAt(pos));
-      let { indent, rest } = line;
-      if (rest && indent < listIndent) listIndent = 0;
-      for (let m; indent - listIndent < 4 && (m = rest.match(LIST_MARKER)); ) {
-        indent += m[0].replace(/\t/g, "    ").length;
-        listIndent = indent;
-        rest = rest.slice(m[0].length);
-      }
-      const fence = indent - listIndent < 4 ? rest.match(FENCE)?.[1] : undefined;
-      if (fence) {
-        const end = fenceEnd(lineEnd(pos), fence, line.quotes, listIndent);
-        out += hold(body.slice(pos, end));
+  // Removing a comment can change what is code, so repeat until none is left
+  for (;;) {
+    let out = "";
+    let pos = 0;
+    let next = 0; // next code range
+    for (;;) {
+      const open = text.indexOf("%%", pos);
+      if (open === -1) break;
+      while (next < code.length && code[next][1] <= open) next++;
+      if (next < code.length && code[next][0] <= open + 1) {
+        const end = Math.max(code[next][1], pos);
+        out += text.slice(pos, end);
         pos = end;
         continue;
       }
+      const close = text.indexOf("%%", open + 2);
+      const end = close === -1 ? text.length : close + 2;
+      out += text.slice(pos, open);
+      pos = end;
+      if (/[`~\r\n]/.test(text.slice(open, end))) break;
     }
-
-    const char = body[pos];
-    if (char === "\\" && (body[pos + 1] === "`" || body[pos + 1] === "\\")) {
-      out += body.slice(pos, pos + 2);
-      pos += 2;
-    } else if (body.startsWith("%%", pos)) {
-      const close = body.indexOf("%%", pos + 2);
-      pos = close === -1 ? body.length : close + 2;
-    } else if (char === "`") {
-      const run = body.slice(pos).match(/^`+/)![0];
-      const end = codeSpanEnd(pos + run.length, run.length);
-      const code = body.slice(pos, end ?? pos + run.length);
-      out += end === null ? code : hold(code);
-      pos += code.length;
-    } else {
-      out += char;
-      pos++;
-    }
+    out += text.slice(pos);
+    if (out === text) break;
+    text = out;
+    code = findCode(text);
   }
 
-  /** Offset just after the fenced block whose opening line ends at `from`. */
-  function fenceEnd(
-    from: number, fence: string, quotes: number, itemIndent: number,
-  ): number {
-    let end = from;
-    while (end < body.length) {
-      const start = end + 1;
-      const line = parseLine(lineAt(start));
-      // The block also ends with the quote or list item that contains it
-      if (line.quotes < quotes || (line.rest && line.indent < itemIndent)) return end;
-      end = lineEnd(start);
-      const close = line.rest.match(/^(`{3,}|~{3,})[ \t]*$/)?.[1];
-      if (
-        close && close[0] === fence[0] && close.length >= fence.length &&
-        line.indent - itemIndent < 4
-      ) return end;
-    }
-    return end;
+  const held: string[] = [];
+  let masked = "";
+  let pos = 0;
+  for (const [from, to] of code) {
+    held.push(text.slice(from, to));
+    masked += `${text.slice(pos, from)}${HOLD_OPEN}${held.length - 1}${HOLD_CLOSE}`;
+    pos = to;
   }
-
-  /** Offset after the matching backticks in this paragraph, or null. */
-  function codeSpanEnd(from: number, length: number): number | null {
-    const first = body.lastIndexOf("\n", from - 1) + 1;
-    const { quotes, rest } = parseLine(lineAt(first));
-    let limit = lineEnd(from);
-    // Headings and table rows are one line each
-    if (!/^(?:#{1,6}[ \t]|\|)/.test(rest)) {
-      while (limit < body.length) {
-        const next = parseLine(lineAt(limit + 1));
-        if (next.quotes !== quotes || NEW_BLOCK.test(next.rest)) break;
-        limit = lineEnd(limit + 1);
-      }
-    }
-    for (const m of body.slice(from, limit).matchAll(/`+/g)) {
-      if (m[0].length === length) return from + m.index! + length;
-    }
-    return null;
-  }
+  masked += text.slice(pos);
 
   const restore = (s: string) =>
     s.replace(
       new RegExp(`${HOLD_OPEN}(\\d+)${HOLD_CLOSE}`, "g"),
       (placeholder, i: string) => held[Number(i)] ?? placeholder,
     );
-  return { text: out, restore };
+  return { text: masked, restore };
 }
+
+/** Whether an image target lives outside the vault: a URL or a path on the blog. */
+export function isRemote(target: string): boolean {
+  return /^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(target);
+}
+
+/** Targets of images that still point into the vault, in any Markdown syntax. */
+export function findLocalImages(markdown: string): string[] {
+  const found = new Set<string>();
+  const visit = (tokens: ReturnType<typeof md.parse>) => {
+    for (const token of tokens) {
+      const src = token.type === "image" ? token.attrGet("src") : null;
+      if (src && !isRemote(src)) {
+        let name = src;
+        try {
+          name = decodeURI(src);
+        } catch {
+          // Show the target as written
+        }
+        found.add(name);
+      }
+      if (token.children) visit(token.children);
+    }
+  };
+  visit(md.parse(markdown, {}));
+  return [...found];
+}
+
+const URL_OPEN = "\uE002";
+const URL_CLOSE = "\uE003";
 
 /** ==highlight== becomes <mark>; a callout becomes a quote with a bold title. */
 export function convertObsidianMarkup(text: string): string {
@@ -153,13 +211,13 @@ export function convertObsidianMarkup(text: string): string {
       },
     )
     .replace(
-      /\]\((?:[^()\n]|\([^()\n]*\))*\)|<[a-z/][^>\n]*>|https?:\/\/[^\s<>)\]]+/gi,
+      /^[ \t>]*\[[^\]\n]+\]:[ \t]*\S.*$|\]\((?:[^()\n]|\([^()\n]*\))*\)|<[a-z/][^>\n]*>|https?:\/\/[^\s<>]+/gim,
       (url: string, offset: number, whole: string) => {
         // In "==see https://x.test==" the last == closes the highlight
         const before = whole.slice(whole.lastIndexOf("\n", offset) + 1, offset);
         const closes =
           url.startsWith("http") && before.split("==").length % 2 === 0;
-        const tail = closes ? url.match(/==[.,;:!?]*$/)?.[0] ?? "" : "";
+        const tail = closes ? url.match(/==[.,;:!?)]*$/)?.[0] ?? "" : "";
         return hold(url.slice(0, url.length - tail.length)) + tail;
       },
     )

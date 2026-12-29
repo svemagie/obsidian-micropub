@@ -115,11 +115,12 @@ test("a failed or missing image stops the publish", async () => {
   mediaStatus = 500;
   for (const body of [
     "![[a.png]]", "![[none.png]]", "![x](none.png)", '![x](none.png "title")', "![x](<none.png>)",
-    "![x](img(1)/none.png)", "---\nmp-url: https://x.test/p\n---\n![x](none.png 'title')",
+    "![x](img(1)/none.png)", '![x](none.png "A \\"b\\" c")', "![x](none.svg#icon)",
+    "![a [b]](none.png)", "![x][pic]\n\n[pic]: none.png", "---\nmp-url: https://x.test/p\n---\n![x](none.png 'title')",
   ]) {
     const { result, writes } = await publish(body);
     expect(result.success).toBe(false);
-    expect(result.error).toContain(body.includes("none") ? "none.png" : "a.png");
+    expect(result.error).toContain(body.includes("none") ? "none." : "a.png");
     expect(sent).toEqual([]);
     expect(writes).toEqual([]);
   }
@@ -161,4 +162,29 @@ test("code in lists and with odd fences is sent as written", async () => {
 test("highlights around URLs", async () => {
   expect(await content("==siehe https://x.test==.")).toBe("<mark>siehe https://x.test</mark>.");
   expect(await content("==[a](https://x.test/?q==)==")).toBe("<mark>[a](https://x.test/?q==)</mark>");
+});
+
+test("second review: blocks end where a Markdown parser ends them", async () => {
+  for (const [input, output] of [
+    ["```md\n> ```\n```\n%%s%%x", "```md\n> ```\n```\nx"],
+    ["- # H `\n  %%s%% `", "- # H `\n   `"],
+    ["| a | b |\n|---|---|\n| ` | %%s%% ` |", "| a | b |\n|---|---|\n| ` |  ` |"],
+    ["%%a%% x %%b\n\n```\nc\n```\n%% y `%%z%%`", "x  y `%%z%%`"],
+  ]) expect(await content(input)).toBe(output);
+  for (const same of [
+    "- > ```\n  > ![[a.png]] %%l%%\n  > ```",
+    "`one\n<https://example.test> two %%l%%`",
+    "| a |\n|---|\n| `%%l%%` |",
+    "[x `%%l%%`](https://x.test)",
+    "[x][ref]\n\n[ref]: images/==draft==.png",
+    "https://x.test/a(b)/==draft==",
+    "\\![x](missing.png)",
+  ]) expect(await content(same)).toBe(same);
+  expect(uploads).toEqual([]);
+});
+test("large notes do not block", async () => {
+  const start = performance.now();
+  await content(Array(30000).fill("A sentence about `code` and %%x%% ordinary text.").join("\n"));
+  await content("%%\n\n%% `a` ".repeat(300));
+  expect(performance.now() - start).toBeLessThan(5000);
 });

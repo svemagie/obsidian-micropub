@@ -17,7 +17,7 @@
 import { App, TFile, parseFrontMatterAliases, parseYaml, stringifyYaml } from "obsidian";
 import type { MicropubSettings, GardenStage, PublishResult } from "./types";
 import { MicropubClient } from "./MicropubClient";
-import { convertObsidianMarkup, protectCode } from "./markdown";
+import { convertObsidianMarkup, findLocalImages, isRemote, protectCode } from "./markdown";
 import { t } from "./i18n";
 
 const GARDEN_TAG_PREFIX = "garden/";
@@ -53,11 +53,13 @@ export class Publisher {
     // Upload local images and rewrite markdown references
     const { content: processedBody, uploadedUrls, failed } =
       await this.processImages(text, file.path);
-    if (failed.length > 0) {
+    // Whatever syntax was used: no image may still point into the vault
+    const unsent = [...new Set([...failed, ...findLocalImages(restore(processedBody))])];
+    if (unsent.length > 0) {
       // Send nothing rather than a post with broken images
       return {
         success: false,
-        error: t("errorImages", { files: failed.join(", ") }),
+        error: t("errorImages", { files: unsent.join(", ") }),
       };
     }
 
@@ -353,9 +355,9 @@ export class Publisher {
     // or markdown images: ![alt](path "title"), ![alt](<path>)
     const ext = "\\.(?:png|jpe?g|gif|webp|svg|avif|bmp)";
     const pattern = new RegExp(
-      `!\\[\\[([^\\]|#\\n]+${ext})(?:#[^\\]|]*)?((?:\\|[^\\]|]*)*)\\]\\]` +
-      `|!\\[([^\\]]*)\\]\\([ \\t]*(?:<([^>\\n]+${ext})>|((?:[^()<>\\n]|\\([^()\\n]*\\))+?${ext}))` +
-      `([ \\t]+(?:"[^"\\n]*"|'[^'\\n]*'|\\([^()\\n]*\\)))?[ \\t]*\\)`,
+      `(?<!\\\\)!\\[\\[([^\\]|#\\n]+${ext})(?:#[^\\]|]*)?((?:\\|[^\\]|]*)*)\\]\\]` +
+      `|(?<!\\\\)!\\[((?:[^\\[\\]]|\\[[^\\[\\]]*\\])*)\\]\\([ \\t]*(?:<([^>\\n]+${ext})>|((?:[^()<>\\n]|\\([^()\\n]*\\))+?${ext}))` +
+      `([ \\t]+(?:"(?:[^"\\\\\\n]|\\\\.)*"|'[^'\\n]*'|\\([^()\\n]*\\)))?[ \\t]*\\)`,
       "gi",
     );
 
@@ -369,7 +371,7 @@ export class Publisher {
       const isWiki = wikiPath !== undefined;
       const path = (wikiPath ?? mdAngled ?? mdPlain).trim();
       // Already remote: https://…, //host/… or a path on the blog itself
-      if (!isWiki && /^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(path)) continue;
+      if (!isWiki && isRemote(path)) continue;
 
       if (!uploads.has(path)) {
         let remoteUrl: string | undefined;
