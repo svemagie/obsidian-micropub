@@ -11,6 +11,8 @@ export async function closeSettings(app: App): Promise<void> {
   // `setting` is not part of the public API
   (app as App & { setting?: { close?: () => void } }).setting?.close?.();
   window.focus();
+  // Go on after two seconds in any case: without such a plugin the sign-in
+  // works with the settings window active, too
   for (let i = 0; i < 20 && activeWindow !== window; i++) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }

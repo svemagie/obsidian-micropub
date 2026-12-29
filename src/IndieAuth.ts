@@ -66,7 +66,9 @@ let pendingCallback:
  * obsidian://micropub-auth is opened by the browser.
  */
 export function handleProtocolCallback(params: Record<string, string>): void {
-  if (!pendingCallback) return;
+  // Ignore anything but the answer to the current attempt, such as the tab of
+  // an earlier one
+  if (!pendingCallback || params.state !== pendingCallback.state) return;
 
   const { resolve, timeout } = pendingCallback;
   clearTimeout(timeout);
@@ -124,7 +126,18 @@ export class IndieAuth {
       crypto.createHash("sha256").update(codeVerifier).digest(),
     );
 
-    // 3. Register pending callback — resolved by handleProtocolCallback()
+    // 3. Build the authorization URL
+    const authUrl = new URL(authorizationEndpoint);
+    authUrl.searchParams.set("response_type",        "code");
+    authUrl.searchParams.set("client_id",            CLIENT_ID);
+    authUrl.searchParams.set("redirect_uri",         REDIRECT_URI);
+    authUrl.searchParams.set("state",                state);
+    authUrl.searchParams.set("code_challenge",       codeChallenge);
+    authUrl.searchParams.set("code_challenge_method","S256");
+    authUrl.searchParams.set("scope",                SCOPE);
+    authUrl.searchParams.set("me",                   siteUrl);
+
+    // 4. Register pending callback — resolved by handleProtocolCallback()
     const callbackPromise = new Promise<Record<string, string>>(
       (resolve, reject) => {
         // A new attempt replaces the previous one, whose timer must not
@@ -140,23 +153,13 @@ export class IndieAuth {
       },
     );
 
-    // 4. Build the authorization URL and open the browser
-    const authUrl = new URL(authorizationEndpoint);
-    authUrl.searchParams.set("response_type",        "code");
-    authUrl.searchParams.set("client_id",            CLIENT_ID);
-    authUrl.searchParams.set("redirect_uri",         REDIRECT_URI);
-    authUrl.searchParams.set("state",                state);
-    authUrl.searchParams.set("code_challenge",       codeChallenge);
-    authUrl.searchParams.set("code_challenge_method","S256");
-    authUrl.searchParams.set("scope",                SCOPE);
-    authUrl.searchParams.set("me",                   siteUrl);
-
+    // 5. Open the browser
     window.open(authUrl.toString());
 
-    // 5. Wait for obsidian://micropub-auth to be called
+    // 6. Wait for obsidian://micropub-auth to be called
     const callbackParams = await callbackPromise;
 
-    // 6. Validate state (CSRF protection)
+    // 7. Validate state (CSRF protection)
     if (callbackParams.state !== state) {
       throw new Error("State mismatch — possible CSRF attack. Please try again.");
     }
@@ -170,7 +173,7 @@ export class IndieAuth {
       );
     }
 
-    // 7. Exchange code for token
+    // 8. Exchange code for token
     const tokenResp = await requestUrl({
       url: tokenEndpoint,
       method: "POST",

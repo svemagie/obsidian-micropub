@@ -1,10 +1,11 @@
 import { expect, mock, test } from "bun:test";
 
 const HTML = '<link rel="authorization_endpoint" href="https://x.test/auth"><link rel="token_endpoint" href="https://x.test/token">';
+let html = HTML;
 const posts: string[] = [];
 mock.module("obsidian", () => ({
   requestUrl: async (req: { url: string; method: string; body?: string }) => {
-    if (req.method !== "POST") return { text: HTML };
+    if (req.method !== "POST") return { text: html };
     posts.push(new URLSearchParams(req.body).get("code") ?? "");
     return { status: 200, json: { access_token: "t", me: "https://x.test/" } };
   },
@@ -57,12 +58,32 @@ test("the timer of an earlier attempt does not end a later one", async () => {
   }
 });
 
-test("a callback with a foreign state is refused", async () => {
+test("the tab of an earlier attempt is ignored, the current one completes", async () => {
   const before = opened.length;
   const result = IndieAuth.signIn("https://x.test");
   await until(() => opened.length > before);
-  handleProtocolCallback({ code: "c", state: "wrong" });
-  await expect(result).rejects.toThrow("State mismatch");
+  const sent = posts.length;
+  handleProtocolCallback({ code: "old", state: "earlier" });
+  handleProtocolCallback({ code: "noState" });
+  await new Promise((r) => setTimeout(r, 20));
+  expect(posts.length).toBe(sent);
+  handleProtocolCallback({ code: "c3", state: opened.at(-1)! });
+  expect((await result).accessToken).toBe("t");
+  expect(posts.slice(sent)).toEqual(["c3"]);
+});
+
+test("an unusable endpoint fails at once and leaves no timer behind", async () => {
+  const real = globalThis.setTimeout;
+  let timers = 0;
+  html = '<link rel="authorization_endpoint" href="/auth"><link rel="token_endpoint" href="/token">';
+  (globalThis as any).setTimeout = (...args: any[]) => { if (args[1] >= 60000) timers++; return (real as any)(...args); };
+  try {
+    await expect(IndieAuth.signIn("https://x.test")).rejects.toThrow();
+    expect(timers).toBe(0);
+  } finally {
+    globalThis.setTimeout = real;
+    html = HTML;
+  }
 });
 
 test("settings are closed and the main window is active before sign-in goes on", async () => {
