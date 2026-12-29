@@ -1,0 +1,129 @@
+import { beforeEach, expect, mock, test } from "bun:test";
+
+const sent: any[] = [];
+const uploads: string[] = [];
+let mediaStatus = 201;
+
+(globalThis as any).window = {};
+mock.module("obsidian", () => ({
+  parseYaml: (s: string) => Bun.YAML.parse(s),
+  requestUrl: async (p: any) => {
+    if (p.url.endsWith("/media")) {
+      uploads.push(new TextDecoder().decode(p.body).match(/filename="([^"]+)"/)![1]);
+      return { status: mediaStatus, headers: { location: "https://x.test/m.png" }, text: "boom", json: {} };
+    }
+    sent.push(JSON.parse(p.body));
+    return { status: 201, headers: { location: "https://x.test/p" }, text: "", json: {} };
+  },
+}));
+const { Publisher } = await import("../src/Publisher");
+
+const FILES = ["img/a.png", "img/my pic.png"].map((path) => ({
+  path, name: path.split("/").pop()!, extension: "png",
+}));
+
+async function publish(raw: string) {
+  const writes: string[] = [];
+  const app = {
+    vault: {
+      read: async () => raw,
+      getFiles: () => FILES,
+      readBinary: async () => new ArrayBuffer(2),
+      modify: async (_: unknown, c: string) => { writes.push(c); },
+    },
+    metadataCache: {
+      getFirstLinkpathDest: (p: string) =>
+        FILES.find((f) => f.name === p.split("/").pop()) ?? null,
+      getFileCache: () => null,
+    },
+  };
+  const settings = {
+    micropubEndpoint: "https://x.test/mp", mediaEndpoint: "", accessToken: "t",
+    defaultSyndicateTo: [], writeUrlToFrontmatter: true, mapGardenTags: true,
+    defaultVisibility: "public", siteUrl: "",
+  };
+  const result = await new Publisher(app as any, settings as any)
+    .publish({ path: "n.md", basename: "n" } as any);
+  return { result, writes, request: sent.at(-1) };
+}
+const content = async (raw: string) => (await publish(raw)).request.properties.content[0];
+
+beforeEach(() => { sent.length = 0; uploads.length = 0; mediaStatus = 201; });
+
+test("comments never leave the vault", async () => {
+  expect(await content("a %%x%% b")).toBe("a  b");
+  expect(await content("a\n%%\nx ![[a.png]]\n\n`y` z\n%%\nb")).toBe("a\n\nb");
+  expect(uploads).toEqual([]);
+});
+test("an unclosed comment is removed to the end", async () => {
+  expect(await content("a\n%% x\n\ny")).toBe("a");
+});
+test("the note itself keeps its comments", async () => {
+  expect((await publish("a %%x%%")).writes[0]).toContain("a %%x%%");
+});
+test("code is sent as written", async () => {
+  for (const code of [
+    "`%%a%% ==b== [[c]] ![[none.png]]`",
+    "``a ` %%b%%``",
+    "```\n%%a%%\n\n==b== [[c]] ![[none.png]]\n> [!note] x\n```",
+    "~~~~js\n%%a%%\n~~~\n==b==\n~~~~",
+    "> ```\n> %%a%%\n> ```",
+    "```\n%%a%%",
+  ]) {
+    sent.length = 0;
+    expect(await content(`x\n\n${code}`)).toBe(`x\n\n${code}`);
+  }
+});
+test("text after a code block is still cleaned", async () => {
+  expect(await content("```\n%%a%%\n```\nb %%c%%d")).toBe("```\n%%a%%\n```\nb d");
+  sent.length = 0;
+  expect(await content("a ` b\n\n%%c%% ` d")).toBe("a ` b\n\n ` d");
+});
+test("highlights and callouts", async () => {
+  expect(await content("==a b== c")).toBe("<mark>a b</mark> c");
+  sent.length = 0;
+  expect(await content("a == b == c, https://x.test/?q=ab==&r==")).toBe("a == b == c, https://x.test/?q=ab==&r==");
+  sent.length = 0;
+  expect(await content("> [!note]- Titel\n> Text")).toBe("> **Titel**\n>\n> Text");
+  sent.length = 0;
+  expect(await content("> [!warning]\n> Text")).toBe("> **Warning**\n>\n> Text");
+});
+test("image references", async () => {
+  const cases: Array<[string, string]> = [
+    ["![[a.png]]", "![a.png](https://x.test/m.png)"],
+    ["![[a.png|300]]", "![a.png](https://x.test/m.png)"],
+    ["![[a.png|300x200]]", "![a.png](https://x.test/m.png)"],
+    ["![[a.png|Ein Bild|300]]", "![Ein Bild](https://x.test/m.png)"],
+    ["![alt|300](img/a.png)", "![alt](https://x.test/m.png)"],
+    ["![](../img/my%20pic.png)", "![](https://x.test/m.png)"],
+    ["![r](https://y.test/r.png)", "![r](https://y.test/r.png)"],
+    ["![r](/images/r.png)", "![r](/images/r.png)"],
+  ];
+  for (const [input, output] of cases) {
+    sent.length = 0;
+    expect(await content(input)).toBe(output);
+  }
+});
+test("an image used twice is uploaded once", async () => {
+  await publish("![[a.png]] ![[a.png|300]]");
+  expect(uploads).toEqual(["a.png"]);
+});
+test("a failed or missing image stops the publish", async () => {
+  mediaStatus = 500;
+  for (const body of ["![[a.png]]", "![[none.png]]", "![x](none.png)"]) {
+    const { result, writes } = await publish(body);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain(body.includes("none") ? "none.png" : "a.png");
+    expect(sent).toEqual([]);
+    expect(writes).toEqual([]);
+  }
+});
+test("post-status", async () => {
+  expect((await publish("a")).request.properties["post-status"]).toEqual(["draft"]);
+  sent.length = 0;
+  expect((await publish("---\nmp-url: https://x.test/p\n---\na")).request.replace)
+    .toEqual({ content: ["a"] });
+  sent.length = 0;
+  expect((await publish("---\nmp-url: https://x.test/p\npost-status: draft\n---\na")).request.replace["post-status"])
+    .toEqual(["draft"]);
+});

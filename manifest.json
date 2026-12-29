@@ -6,5 +6,5 @@
   "description": "Publish notes to any Micropub-compatible endpoint (Indiekit, micro.blog, etc.) with support for Digital Garden stages.",
   "author": "Sven",
   "authorUrl": "",
-  "isDesktopOnly": false
+  "isDesktopOnly": true
 }

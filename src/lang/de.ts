@@ -12,6 +12,7 @@ export const de: Record<string, string> = {
   noticePublished:         "✅ Veröffentlicht!",
   noticePublishFailed:     "❌ Veröffentlichung fehlgeschlagen: {error}",
   noticeError:             "❌ Fehler: {error}",
+  errorImages:             "Nicht gesendet. Bilder fehlen oder wurden nicht hochgeladen: {files}",
   noticeNoSyndTargets:     "⚠️ Syndizierungsziele konnten nicht abgerufen werden. Veröffentlichung ohne Dialog.",
 
   // Settings headings

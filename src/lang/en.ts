@@ -12,6 +12,7 @@ export const en: Record<string, string> = {
   noticePublished:         "✅ Published!",
   noticePublishFailed:     "❌ Publish failed: {error}",
   noticeError:             "❌ Error: {error}",
+  errorImages:             "Not sent. Images missing or not uploaded: {files}",
   noticeNoSyndTargets:     "⚠️ Could not fetch syndication targets. Publishing without dialog.",
 
   // Settings headings
