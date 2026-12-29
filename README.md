@@ -53,9 +53,9 @@ Open **Settings → Micropub Publisher**.
 ### Sign in with IndieAuth (recommended)
 
 1. Enter your **Site URL** (e.g. `https://blog.example.com`).
-2. Click **Sign in** — your browser opens your site's IndieAuth login page.
-3. Log in. The browser redirects back to Obsidian automatically.
-4. The plugin stores your access token and fills in the endpoint URLs.
+2. Click **Sign in** — the settings close and your browser opens your site's IndieAuth login page.
+3. Log in. If your browser asks whether it may open Obsidian, allow it.
+4. You are done when Obsidian shows **Signed in as …**. The plugin stores your access token and fills in the endpoint URLs.
 
 The flow uses [PKCE](https://oauth.net/2/pkce/) and a GitHub Pages relay page as the redirect URI, so it works without a local HTTP server.
 

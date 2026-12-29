@@ -54,7 +54,11 @@ export interface DiscoveredEndpoints {
 
 /** Pending callback set by main.ts protocol handler */
 let pendingCallback:
-  | { resolve: (params: Record<string, string>) => void; state: string }
+  | {
+      resolve: (params: Record<string, string>) => void;
+      state: string;
+      timeout: ReturnType<typeof setTimeout>;
+    }
   | null = null;
 
 /**
@@ -62,9 +66,12 @@ let pendingCallback:
  * obsidian://micropub-auth is opened by the browser.
  */
 export function handleProtocolCallback(params: Record<string, string>): void {
-  if (!pendingCallback) return;
+  // Ignore anything but the answer to the current attempt, such as the tab of
+  // an earlier one
+  if (!pendingCallback || params.state !== pendingCallback.state) return;
 
-  const { resolve, state: expectedState } = pendingCallback;
+  const { resolve, timeout } = pendingCallback;
+  clearTimeout(timeout);
   pendingCallback = null;
   resolve(params); // let signIn() validate state + extract code
 }
@@ -119,25 +126,7 @@ export class IndieAuth {
       crypto.createHash("sha256").update(codeVerifier).digest(),
     );
 
-    // 3. Register pending callback — resolved by handleProtocolCallback()
-    const callbackPromise = new Promise<Record<string, string>>(
-      (resolve, reject) => {
-        const timeout = setTimeout(() => {
-          pendingCallback = null;
-          reject(new Error(t("errSignInTimeout")));
-        }, AUTH_TIMEOUT_MS);
-
-        pendingCallback = {
-          state,
-          resolve: (params) => {
-            clearTimeout(timeout);
-            resolve(params);
-          },
-        };
-      },
-    );
-
-    // 4. Build the authorization URL and open the browser
+    // 3. Build the authorization URL
     const authUrl = new URL(authorizationEndpoint);
     authUrl.searchParams.set("response_type",        "code");
     authUrl.searchParams.set("client_id",            CLIENT_ID);
@@ -148,12 +137,29 @@ export class IndieAuth {
     authUrl.searchParams.set("scope",                SCOPE);
     authUrl.searchParams.set("me",                   siteUrl);
 
+    // 4. Register pending callback — resolved by handleProtocolCallback()
+    const callbackPromise = new Promise<Record<string, string>>(
+      (resolve, reject) => {
+        // A new attempt replaces the previous one, whose timer must not
+        // end this one early
+        if (pendingCallback) clearTimeout(pendingCallback.timeout);
+
+        const timeout = setTimeout(() => {
+          pendingCallback = null;
+          reject(new Error(t("errSignInTimeout")));
+        }, AUTH_TIMEOUT_MS);
+
+        pendingCallback = { state, resolve, timeout };
+      },
+    );
+
+    // 5. Open the browser
     window.open(authUrl.toString());
 
-    // 5. Wait for obsidian://micropub-auth to be called
+    // 6. Wait for obsidian://micropub-auth to be called
     const callbackParams = await callbackPromise;
 
-    // 6. Validate state (CSRF protection)
+    // 7. Validate state (CSRF protection)
     if (callbackParams.state !== state) {
       throw new Error("State mismatch — possible CSRF attack. Please try again.");
     }
@@ -167,7 +173,7 @@ export class IndieAuth {
       );
     }
 
-    // 7. Exchange code for token
+    // 8. Exchange code for token
     const tokenResp = await requestUrl({
       url: tokenEndpoint,
       method: "POST",

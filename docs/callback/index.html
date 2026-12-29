@@ -35,8 +35,10 @@
       card.innerHTML =
         '<div class="icon">❌</div>' +
         '<h1 class="error">Authorization failed</h1>' +
-        '<p>' + (errorDesc || error) + '</p>' +
+        '<p id="reason"></p>' +
         '<p>You can close this tab and try again in Obsidian.</p>';
+      // From the URL: show it as text, never as HTML
+      document.getElementById("reason").textContent = errorDesc || error;
       return;
     }
 
@@ -62,9 +64,9 @@
     // Fallback message if Obsidian doesn't open
     setTimeout(function () {
       card.innerHTML =
-        '<div class="icon">✅</div>' +
-        '<h1>Authorized!</h1>' +
-        '<p>If Obsidian did not open automatically, click below.</p>' +
+        '<div class="icon">👉</div>' +
+        '<h1>One more step</h1>' +
+        '<p>You are signed in once Obsidian says so. If it did not open, click below.</p>' +
         '<p><a href="' + obsidianUrl + '" style="color:#6c3fc7">Open in Obsidian →</a></p>' +
         '<p>You can close this tab afterwards.</p>';
     }, 2000);
