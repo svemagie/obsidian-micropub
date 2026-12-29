@@ -54,7 +54,11 @@ export interface DiscoveredEndpoints {
 
 /** Pending callback set by main.ts protocol handler */
 let pendingCallback:
-  | { resolve: (params: Record<string, string>) => void; state: string }
+  | {
+      resolve: (params: Record<string, string>) => void;
+      state: string;
+      timeout: ReturnType<typeof setTimeout>;
+    }
   | null = null;
 
 /**
@@ -64,7 +68,8 @@ let pendingCallback:
 export function handleProtocolCallback(params: Record<string, string>): void {
   if (!pendingCallback) return;
 
-  const { resolve, state: expectedState } = pendingCallback;
+  const { resolve, timeout } = pendingCallback;
+  clearTimeout(timeout);
   pendingCallback = null;
   resolve(params); // let signIn() validate state + extract code
 }
@@ -122,18 +127,16 @@ export class IndieAuth {
     // 3. Register pending callback — resolved by handleProtocolCallback()
     const callbackPromise = new Promise<Record<string, string>>(
       (resolve, reject) => {
+        // A new attempt replaces the previous one, whose timer must not
+        // end this one early
+        if (pendingCallback) clearTimeout(pendingCallback.timeout);
+
         const timeout = setTimeout(() => {
           pendingCallback = null;
           reject(new Error(t("errSignInTimeout")));
         }, AUTH_TIMEOUT_MS);
 
-        pendingCallback = {
-          state,
-          resolve: (params) => {
-            clearTimeout(timeout);
-            resolve(params);
-          },
-        };
+        pendingCallback = { state, resolve, timeout };
       },
     );
 

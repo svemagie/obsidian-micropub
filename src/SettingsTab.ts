@@ -15,6 +15,7 @@ import { App, Notice, PluginSettingTab, Setting } from "obsidian";
 import type MicropubPlugin from "./main";
 import { MicropubClient } from "./MicropubClient";
 import { IndieAuth } from "./IndieAuth";
+import { closeSettings } from "./closeSettings";
 import { t } from "./i18n";
 
 export class MicropubSettingsTab extends PluginSettingTab {
@@ -200,6 +201,7 @@ export class MicropubSettingsTab extends PluginSettingTab {
             btn.setButtonText(t("btnOpeningBrowser"));
 
             try {
+              await closeSettings(this.app);
               const result = await IndieAuth.signIn(siteUrl);
 
               // Save everything returned by the auth flow
