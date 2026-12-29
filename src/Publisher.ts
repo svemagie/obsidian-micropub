@@ -378,7 +378,7 @@ export class Publisher {
             .filter((part) => !size.test(part))
             .join(" ")
             .trim()
-        : mdAlt.replace(/(?:^|\\?\|)\s*\d+(?:x\d+)?\s*$/, "").trim();
+        : mdAlt.replace(/\\?\|\s*\d+(?:x\d+)?\s*$/, "").trim();
       return [{
         path,
         file: this.findLocalFile(path, sourcePath, !isWiki),

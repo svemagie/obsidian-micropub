@@ -101,6 +101,7 @@ test("image references", async () => {
     ['![x](<img/my pic.png> "T")', '![x](https://x.test/m.png "T")'],
     ["![r](https://y.test/==a==.png)", "![r](https://y.test/==a==.png)"],
     ["![r](/images/==a==.png)", "![r](/images/==a==.png)"],
+    ["![404](a.png)", "![404](https://x.test/m.png)"],
     ["![A | B](a.png)", "![A | B](https://x.test/m.png)"],
     ["![r](https://y.test/r.png)", "![r](https://y.test/r.png)"],
     ["![r](/images/r.png)", "![r](/images/r.png)"],
@@ -119,7 +120,7 @@ test("a failed or missing image stops the publish", async () => {
   for (const body of [
     "![[a.png]]", "![[none.png]]", "![x](none.png)", '![x](none.png "title")', "![x](<none.png>)",
     "![x](img(1)/none.png)", '![x](none.png "A \\"b\\" c")', "![x](none.svg#icon)",
-    "![a [b]](none.png)", "| P |\n| --- |\n| ![[none.png\\|300]] |", '<img src="none.png" width="300">', "a <img alt=x src=none.png> b", '<img alt="a > b" src="none.png">', "![x][pic]\n\n[pic]: none.png", "---\nmp-url: https://x.test/p\n---\n![x](none.png 'title')",
+    "![a [b]](none.png)", "| P |\n| --- |\n| ![[none.png\\|300]] |", '<img src="none.png" width="300">', "a <img alt=x src=none.png> b", '<img alt="a > b" src="none.png">', '<img src="none.png" alt="Where the <title> goes">', "![x][pic]\n\n[pic]: none.png", "---\nmp-url: https://x.test/p\n---\n![x](none.png 'title')",
   ]) {
     const { result, writes } = await publish(body);
     expect(result.success).toBe(false);
@@ -200,6 +201,8 @@ test("final review", async () => {
     "    ![x](missing.png)\n    Next line",
     "| E |\n| --- |\n| `a \\| b %% l %% [[n]] ![[a.png]]` |",
     '<img src="https://y.test/r.png">',
+    '<img src="https://y.test/r.png" src="none.png">',
+    '<a title="<img src=none.png>">x</a>',
     "<!-- <img src='none.png'> -->",
   ]) expect(await content(same)).toBe(same);
   sent.length = 0;

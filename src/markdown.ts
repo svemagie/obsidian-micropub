@@ -213,15 +213,17 @@ export function findLocalImages(markdown: string): string[] {
     for (const token of tokens) {
       if (token.type === "image") add(token.attrGet("src"));
       if (token.type === "html_block" || token.type === "html_inline") {
-        // Leave out comments and elements whose content is plain text
-        const html = token.content
-          .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
-          .replace(/<(textarea|script|style|title)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, "");
-        for (const tag of html.matchAll(/<img\b((?:"[^"]*"|'[^']*'|[^'">])*)>/gi)) {
-          for (const m of tag[1].matchAll(
+        // Leftmost first: comments and elements whose content is plain text
+        // are passed over, and so is anything inside a quoted attribute
+        for (const tag of token.content.matchAll(
+          /<!--[\s\S]*?(?:-->|$)|<(textarea|script|style|title)\b[\s\S]*?(?:<\/\1\s*>|$)|<img\b((?:"[^"]*"|'[^']*'|[^'">])*)>|<[a-z](?:"[^"]*"|'[^']*'|[^'">])*>/gi,
+        )) {
+          for (const m of (tag[2] ?? "").matchAll(
             /([^\s=/"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+)))?/g,
           )) {
-            if (m[1].toLowerCase() === "src") add((m[2] ?? m[3] ?? m[4] ?? "").trim());
+            if (m[1].toLowerCase() !== "src") continue;
+            add((m[2] ?? m[3] ?? m[4] ?? "").trim());
+            break; // a browser uses the first src
           }
         }
       }
