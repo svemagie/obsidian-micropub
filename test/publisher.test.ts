@@ -120,7 +120,7 @@ test("a failed or missing image stops the publish", async () => {
   for (const body of [
     "![[a.png]]", "![[none.png]]", "![x](none.png)", '![x](none.png "title")', "![x](<none.png>)",
     "![x](img(1)/none.png)", '![x](none.png "A \\"b\\" c")', "![x](none.svg#icon)",
-    "![a [b]](none.png)", "| P |\n| --- |\n| ![[none.png\\|300]] |", '<img src="none.png" width="300">', "a <img alt=x src=none.png> b", '<img alt="a > b" src="none.png">', '<img src="none.png" alt="Where the <title> goes">', "![x][pic]\n\n[pic]: none.png", "---\nmp-url: https://x.test/p\n---\n![x](none.png 'title')",
+    "![a [b]](none.png)", "| P |\n| --- |\n| ![[none.png\\|300]] |", '<img src="none.png" width="300">', "a <img alt=x src=none.png> b", '<img alt="a > b" src="none.png">', '<title-card>C</title-card><img src="none.png">', '<!-- d --!><img src="none.png">', '<img src="none.png" alt="Where the <title> goes">', "![x][pic]\n\n[pic]: none.png", "---\nmp-url: https://x.test/p\n---\n![x](none.png 'title')",
   ]) {
     const { result, writes } = await publish(body);
     expect(result.success).toBe(false);

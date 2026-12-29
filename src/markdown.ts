@@ -216,7 +216,7 @@ export function findLocalImages(markdown: string): string[] {
         // Leftmost first: comments and elements whose content is plain text
         // are passed over, and so is anything inside a quoted attribute
         for (const tag of token.content.matchAll(
-          /<!--[\s\S]*?(?:-->|$)|<(textarea|script|style|title)\b[\s\S]*?(?:<\/\1\s*>|$)|<img\b((?:"[^"]*"|'[^']*'|[^'">])*)>|<[a-z](?:"[^"]*"|'[^']*'|[^'">])*>/gi,
+          /<!--[\s\S]*?(?:--!?>|$)|<(textarea|script|style|title)(?=[\s/>])[\s\S]*?(?:<\/\1\s*>|$)|<img(?=[\s/>])((?:"[^"]*"|'[^']*'|[^'">])*)>|<[a-z](?:"[^"]*"|'[^']*'|[^'">])*>/gi,
         )) {
           for (const m of (tag[2] ?? "").matchAll(
             /([^\s=/"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+)))?/g,
