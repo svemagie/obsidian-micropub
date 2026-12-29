@@ -17,6 +17,7 @@ mock.module("obsidian", () => ({
   },
 }));
 const { Publisher } = await import("../src/Publisher");
+const { protectCode } = await import("../src/markdown");
 
 const FILES = ["img/a.png", "img/my pic.png"].map((path) => ({
   path, name: path.split("/").pop()!, extension: "png",
@@ -116,7 +117,7 @@ test("a failed or missing image stops the publish", async () => {
   for (const body of [
     "![[a.png]]", "![[none.png]]", "![x](none.png)", '![x](none.png "title")', "![x](<none.png>)",
     "![x](img(1)/none.png)", '![x](none.png "A \\"b\\" c")', "![x](none.svg#icon)",
-    "![a [b]](none.png)", "![x][pic]\n\n[pic]: none.png", "---\nmp-url: https://x.test/p\n---\n![x](none.png 'title')",
+    "![a [b]](none.png)", "| P |\n| --- |\n| ![[none.png\\|300]] |", '<img src="none.png" width="300">', "a <img alt=x src=none.png> b", "![x][pic]\n\n[pic]: none.png", "---\nmp-url: https://x.test/p\n---\n![x](none.png 'title')",
   ]) {
     const { result, writes } = await publish(body);
     expect(result.success).toBe(false);
@@ -187,4 +188,41 @@ test("large notes do not block", async () => {
   await content(Array(30000).fill("A sentence about `code` and %%x%% ordinary text.").join("\n"));
   await content("%%\n\n%% `a` ".repeat(300));
   expect(performance.now() - start).toBeLessThan(5000);
+});
+
+test("final review", async () => {
+  expect(await content("Public\n\n%% Draft\n%%    %% Internal %%")).toBe("Public");
+  expect(await content("| P |\n| --- |\n| ![[a.png\\|300]] |")).toBe("| P |\n| --- |\n| ![a.png](https://x.test/m.png) |");
+  uploads.length = 0;
+  for (const same of [
+    "    ![x](missing.png)\n    Next line",
+    "| E |\n| --- |\n| `a \\| b %% l %% [[n]] ![[a.png]]` |",
+    '<img src="https://y.test/r.png">',
+    "<!-- <img src='none.png'> -->",
+  ]) expect(await content(same)).toBe(same);
+  sent.length = 0;
+  const { result } = await publish("![e](a.png)\n\n![x][pic]\n\n[pic]: missing.png");
+  expect(result.error).toContain("missing.png");
+  expect(sent).toEqual([]);
+  expect(uploads).toEqual([]);
+});
+test("many multi-line comments do not block", async () => {
+  const start = performance.now();
+  expect(await content("Entry\n%%\nDraft `note`\n%%\n\n".repeat(4000))).not.toContain("Draft");
+  expect(performance.now() - start).toBeLessThan(3000);
+});
+test("no comment survives outside code in random notes", async () => {
+  const bits = ["%%", "%% ", "`", "```", "\n", "\n\n", "    ", "> ", "- ", "| ", "SECRET ", "x ", "~~~"];
+  let seed = 7;
+  const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  for (let i = 0; i < 3000; i++) {
+    const note = Array.from({ length: 3 + rnd(14) }, () => bits[rnd(bits.length)]).join("");
+    const { text } = protectCode(note);
+    expect(text).not.toContain("%%");
+    // A second run finds nothing more to remove
+    const once = protectCode(note);
+    const clean = once.restore(once.text);
+    const twice = protectCode(clean);
+    expect(twice.restore(twice.text)).toBe(clean);
+  }
 });

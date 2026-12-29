@@ -62,8 +62,10 @@ function findCode(body: string): Array<[number, number]> {
     const parts = token.content.split("\n");
     const offsets = parts.map((part, i) => {
       if (!token.map) {
-        const at = lines[row].text.indexOf(part, cell);
-        if (at !== -1) cell = at + part.length;
+        // The parser has already turned \| into |
+        const source = part.replace(/\|/g, "\\|");
+        const at = lines[row].text.indexOf(source, cell);
+        if (at !== -1) cell = at + source.length;
         return at === -1 ? -1 : lines[row].start + at;
       }
       const line = lines[token.map[0] + i];
@@ -90,7 +92,10 @@ function findCode(body: string): Array<[number, number]> {
         if (partStarts[mid] <= pos) lo = mid;
         else hi = mid - 1;
       }
-      return offsets[lo] + pos - partStarts[lo];
+      const escapes = token.map
+        ? 0
+        : token.content.slice(0, pos).split("|").length - 1;
+      return offsets[lo] + pos - partStarts[lo] + escapes;
     };
     for (const [from, to] of codeSpans) {
       ranges.push([toSource(from), toSource(to - 1) + 1]);
@@ -119,31 +124,43 @@ export function protectCode(body: string): {
 } {
   let text = body;
   let code = findCode(text);
+  // Characters that were code in the note as written. Removing a comment can
+  // make other text look like code; that must not shield a comment.
+  let wasCode = new Uint8Array(text.length);
+  for (const [from, to] of code) wasCode.fill(1, from, to);
 
-  // Removing a comment can change what is code, so repeat until none is left
-  for (;;) {
-    let out = "";
-    let pos = 0;
+  // Removing a comment can also end code, so repeat until nothing is left
+  for (let pass = 0; ; pass++) {
+    const kept: Array<[number, number]> = [];
+    let pos = 0; // start of the text not yet kept
+    let search = 0;
     let next = 0; // next code range
     for (;;) {
-      const open = text.indexOf("%%", pos);
+      const open = text.indexOf("%%", search);
       if (open === -1) break;
       while (next < code.length && code[next][1] <= open) next++;
-      if (next < code.length && code[next][0] <= open + 1) {
-        const end = Math.max(code[next][1], pos);
-        out += text.slice(pos, end);
-        pos = end;
+      if (
+        pass < 20 && next < code.length && code[next][0] <= open + 1 &&
+        wasCode[open]
+      ) {
+        search = open + 1;
         continue;
       }
       const close = text.indexOf("%%", open + 2);
-      const end = close === -1 ? text.length : close + 2;
-      out += text.slice(pos, open);
-      pos = end;
-      if (/[`~\r\n]/.test(text.slice(open, end))) break;
+      kept.push([pos, open]);
+      pos = search = close === -1 ? text.length : close + 2;
     }
-    out += text.slice(pos);
-    if (out === text) break;
-    text = out;
+    if (kept.length === 0) break;
+    kept.push([pos, text.length]);
+
+    const flags = new Uint8Array(text.length);
+    let length = 0;
+    for (const [from, to] of kept) {
+      flags.set(wasCode.subarray(from, to), length);
+      length += to - from;
+    }
+    text = kept.map(([from, to]) => text.slice(from, to)).join("");
+    wasCode = flags.subarray(0, length);
     code = findCode(text);
   }
 
@@ -170,20 +187,25 @@ export function isRemote(target: string): boolean {
   return /^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(target);
 }
 
-/** Targets of images that still point into the vault, in any Markdown syntax. */
+/** Targets of images that still point into the vault, as Markdown or HTML. */
 export function findLocalImages(markdown: string): string[] {
   const found = new Set<string>();
+  const add = (src: string | null | undefined) => {
+    if (!src || isRemote(src)) return;
+    try {
+      found.add(decodeURI(src));
+    } catch {
+      found.add(src);
+    }
+  };
   const visit = (tokens: ReturnType<typeof md.parse>) => {
     for (const token of tokens) {
-      const src = token.type === "image" ? token.attrGet("src") : null;
-      if (src && !isRemote(src)) {
-        let name = src;
-        try {
-          name = decodeURI(src);
-        } catch {
-          // Show the target as written
-        }
-        found.add(name);
+      if (token.type === "image") add(token.attrGet("src"));
+      if (token.type === "html_block" || token.type === "html_inline") {
+        const html = token.content.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+        for (const m of html.matchAll(
+          /<img\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+        )) add((m[1] ?? m[2] ?? m[3]).trim());
       }
       if (token.children) visit(token.children);
     }

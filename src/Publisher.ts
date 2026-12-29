@@ -52,14 +52,12 @@ export class Publisher {
 
     // Upload local images and rewrite markdown references
     const { content: processedBody, uploadedUrls, failed } =
-      await this.processImages(text, file.path);
-    // Whatever syntax was used: no image may still point into the vault
-    const unsent = [...new Set([...failed, ...findLocalImages(restore(processedBody))])];
-    if (unsent.length > 0) {
+      await this.processImages(text, file.path, restore);
+    if (failed.length > 0) {
       // Send nothing rather than a post with broken images
       return {
         success: false,
-        error: t("errorImages", { files: unsent.join(", ") }),
+        error: t("errorImages", { files: failed.join(", ") }),
       };
     }
 
@@ -114,7 +112,11 @@ export class Publisher {
     // ── Post type detection ───────────────────────────────────────────────
     // Interaction posts (bookmark, like, reply, repost) have no body content.
     // For those, only include content if the note body is non-empty (i.e. a comment/quote).
-    const trimmedBody = body.trim();
+    // Keep the indentation of the first line: four spaces make it code.
+    const trimmedBody = body
+      .replace(/^(?:[ \t]*\r?\n)+/, "")
+      .replace(/^ {1,3}(?! )/, "")
+      .trimEnd();
 
     // ── Interaction URL properties ────────────────────────────────────────
     // Support both camelCase (Obsidian-friendly) and hyphenated (Micropub-spec).
@@ -345,70 +347,93 @@ export class Publisher {
    * `![alt](relative/path.jpg)` in the body, upload them to the media endpoint,
    * and replace the references with remote URLs. Obsidian's display size is
    * dropped, since Markdown has no equivalent.
-   * Images that are missing or fail to upload are listed in `failed`.
+   * Images that are missing or fail to upload are listed in `failed`. Missing
+   * ones, in any Markdown or HTML syntax, are found before the first upload.
    */
   private async processImages(
     body: string,
     sourcePath: string,
+    restore: (s: string) => string,
   ): Promise<{ content: string; uploadedUrls: string[]; failed: string[] }> {
     // Wiki-style embeds: ![[filename.ext]], ![[filename.ext#anchor|alt|300x200]]
     // or markdown images: ![alt](path "title"), ![alt](<path>)
     const ext = "\\.(?:png|jpe?g|gif|webp|svg|avif|bmp)";
     const pattern = new RegExp(
-      `(?<!\\\\)!\\[\\[([^\\]|#\\n]+${ext})(?:#[^\\]|]*)?((?:\\|[^\\]|]*)*)\\]\\]` +
+      `(?<!\\\\)!\\[\\[([^\\]|#\\n]+${ext})(?:#[^\\]|]*)?((?:\\\\?\\|[^\\]|]*)*)\\]\\]` +
       `|(?<!\\\\)!\\[((?:[^\\[\\]]|\\[[^\\[\\]]*\\])*)\\]\\([ \\t]*(?:<([^>\\n]+${ext})>|((?:[^()<>\\n]|\\([^()\\n]*\\))+?${ext}))` +
       `([ \\t]+(?:"(?:[^"\\\\\\n]|\\\\.)*"|'[^'\\n]*'|\\([^()\\n]*\\)))?[ \\t]*\\)`,
       "gi",
     );
 
-    const uploads = new Map<string, string | null>();
-    const failed: string[] = [];
-    let content = "";
-    let last = 0;
-
-    for (const match of body.matchAll(pattern)) {
+    const images = [...body.matchAll(pattern)].flatMap((match) => {
       const [whole, wikiPath, wikiParts, mdAlt, mdAngled, mdPlain, title] = match;
       const isWiki = wikiPath !== undefined;
       const path = (wikiPath ?? mdAngled ?? mdPlain).trim();
-      // Already remote: https://…, //host/… or a path on the blog itself
-      if (!isWiki && isRemote(path)) continue;
-
-      if (!uploads.has(path)) {
-        let remoteUrl: string | undefined;
-        try {
-          remoteUrl = await this.uploadLocalFile(path, sourcePath, !isWiki);
-        } catch (err) {
-          console.warn(`[micropub] Failed to upload ${path}:`, err);
-        }
-        uploads.set(path, remoteUrl ?? null);
-        if (!remoteUrl) failed.push(path);
-      }
-
-      const url = uploads.get(path);
-      if (!url) continue;
+      if (!isWiki && isRemote(path)) return [];
+      // In a table the separator is written \|
       const alt = (isWiki ? wikiParts : `|${mdAlt}`)
-        .split("|")
+        .split(/\\?\|/)
         .slice(1)
         .filter((part) => !/^\s*\d+(?:x\d+)?\s*$/.test(part))
-        .join("|")
+        .join(" ")
         .trim();
-      content += body.slice(last, match.index);
-      content += `![${alt || (isWiki ? path : "")}](${url}${title ?? ""})`;
-      last = (match.index ?? 0) + whole.length;
-    }
-    content += body.slice(last);
+      return [{
+        path,
+        file: this.findLocalFile(path, sourcePath, !isWiki),
+        alt: alt || (isWiki ? path : ""),
+        title: title ?? "",
+        start: match.index ?? 0,
+        end: (match.index ?? 0) + whole.length,
+      }];
+    });
+    const replaceImages = (urlFor: (file: TFile) => string) => {
+      let content = "";
+      let last = 0;
+      for (const { file, alt, title, start, end } of images) {
+        if (!file) continue;
+        content += `${body.slice(last, start)}![${alt}](${urlFor(file)}${title})`;
+        last = end;
+      }
+      return content + body.slice(last);
+    };
 
-    const uploadedUrls = [...uploads.values()].filter(
-      (url): url is string => url !== null,
-    );
-    return { content, uploadedUrls, failed };
+    // Look for missing images before anything leaves the vault
+    const missing = new Set([
+      ...images.filter(({ file }) => !file).map(({ path }) => path),
+      ...findLocalImages(restore(replaceImages(() => "https://uploaded.invalid/"))),
+    ]);
+    if (missing.size > 0) {
+      return { content: body, uploadedUrls: [], failed: [...missing] };
+    }
+
+    const urls = new Map<string, string>();
+    for (const { file, path } of images) {
+      if (!file || urls.has(file.path)) continue;
+      try {
+        const buffer = await this.app.vault.readBinary(file);
+        const mimeType = this.guessMimeType(file.extension);
+        urls.set(
+          file.path,
+          await this.client.uploadMedia(buffer, file.name, mimeType),
+        );
+      } catch (err) {
+        console.warn(`[micropub] Failed to upload ${path}:`, err);
+        return { content: body, uploadedUrls: [...urls.values()], failed: [path] };
+      }
+    }
+
+    return {
+      content: replaceImages((file) => urls.get(file.path)!),
+      uploadedUrls: [...urls.values()],
+      failed: [],
+    };
   }
 
-  private async uploadLocalFile(
+  private findLocalFile(
     path: string,
     sourcePath: string,
     urlEncoded: boolean,
-  ): Promise<string | undefined> {
+  ): TFile | undefined {
     let linkPath = path;
     if (urlEncoded) {
       try {
@@ -418,17 +443,12 @@ export class Publisher {
       }
     }
     // Resolves relative paths and duplicate names the way Obsidian does
-    const file =
+    return (
       this.app.metadataCache.getFirstLinkpathDest(linkPath, sourcePath) ??
       this.app.vault.getFiles().find(
         (f) => f.name === linkPath || f.path === linkPath,
-      );
-    if (!file) return undefined;
-
-    const buffer = await this.app.vault.readBinary(file);
-    const mimeType = this.guessMimeType(file.extension);
-
-    return this.client.uploadMedia(buffer, file.name, mimeType);
+      )
+    );
   }
 
   // ── Frontmatter helpers ──────────────────────────────────────────────────
