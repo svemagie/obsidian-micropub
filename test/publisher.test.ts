@@ -17,6 +17,7 @@ mock.module("obsidian", () => ({
   },
 }));
 const { Publisher } = await import("../src/Publisher");
+const md = new (await import("markdown-it")).default({ html: true });
 const { protectCode } = await import("../src/markdown");
 
 const FILES = ["img/a.png", "img/my pic.png"].map((path) => ({
@@ -100,6 +101,7 @@ test("image references", async () => {
     ['![x](<img/my pic.png> "T")', '![x](https://x.test/m.png "T")'],
     ["![r](https://y.test/==a==.png)", "![r](https://y.test/==a==.png)"],
     ["![r](/images/==a==.png)", "![r](/images/==a==.png)"],
+    ["![A | B](a.png)", "![A | B](https://x.test/m.png)"],
     ["![r](https://y.test/r.png)", "![r](https://y.test/r.png)"],
     ["![r](/images/r.png)", "![r](/images/r.png)"],
   ];
@@ -117,7 +119,7 @@ test("a failed or missing image stops the publish", async () => {
   for (const body of [
     "![[a.png]]", "![[none.png]]", "![x](none.png)", '![x](none.png "title")', "![x](<none.png>)",
     "![x](img(1)/none.png)", '![x](none.png "A \\"b\\" c")', "![x](none.svg#icon)",
-    "![a [b]](none.png)", "| P |\n| --- |\n| ![[none.png\\|300]] |", '<img src="none.png" width="300">', "a <img alt=x src=none.png> b", "![x][pic]\n\n[pic]: none.png", "---\nmp-url: https://x.test/p\n---\n![x](none.png 'title')",
+    "![a [b]](none.png)", "| P |\n| --- |\n| ![[none.png\\|300]] |", '<img src="none.png" width="300">', "a <img alt=x src=none.png> b", '<img alt="a > b" src="none.png">', "![x][pic]\n\n[pic]: none.png", "---\nmp-url: https://x.test/p\n---\n![x](none.png 'title')",
   ]) {
     const { result, writes } = await publish(body);
     expect(result.success).toBe(false);
@@ -224,5 +226,23 @@ test("no comment survives outside code in random notes", async () => {
     const clean = once.restore(once.text);
     const twice = protectCode(clean);
     expect(twice.restore(twice.text)).toBe(clean);
+    // Independent check: rendered, %% shows up inside code elements only
+    const html = md.render(clean).replace(/<code[^>]*>[\s\S]*?<\/code>/g, "");
+    if (html.includes("%%")) throw new Error(JSON.stringify({ note, clean }));
   }
+});
+
+test("closing check: a backtick inside a comment shields nothing", async () => {
+  const ticks = Array.from({ length: 20 }, (_, i) => "`".repeat(i + 1));
+  const fence = "`".repeat(25);
+  const chain = (parts: string[]) =>
+    `Start ${parts.join(" ")} ${[...ticks].reverse().join(" ")} ${fence}%% literal %%${fence}`;
+  for (const [input, output] of [
+    ["%%first `\n%%    %%secret%%`\n\nPublic", "    `\n\nPublic"],
+    ["%%`X0%%``P0%%X1`%%P1%%`X2%%P2", "``P0P1P2"],
+    ["%%don't ` forget%%use `%%z%%`", "use `%%z%%`"],
+    ["` a\n%%\ns1\n\n%%\nfoo %%s2%% `", "` a\n\nfoo  `"],
+    [chain(ticks.map((t) => `%% ${t} %%`)), chain(ticks.map(() => ""))],
+    ["<textarea><img src=missing.png></textarea>", "<textarea><img src=missing.png></textarea>"],
+  ]) expect(await content(input)).toBe(output);
 });

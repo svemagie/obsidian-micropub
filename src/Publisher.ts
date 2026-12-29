@@ -370,13 +370,15 @@ export class Publisher {
       const isWiki = wikiPath !== undefined;
       const path = (wikiPath ?? mdAngled ?? mdPlain).trim();
       if (!isWiki && isRemote(path)) return [];
-      // In a table the separator is written \|
-      const alt = (isWiki ? wikiParts : `|${mdAlt}`)
-        .split(/\\?\|/)
-        .slice(1)
-        .filter((part) => !/^\s*\d+(?:x\d+)?\s*$/.test(part))
-        .join(" ")
-        .trim();
+      const size = /^\s*\d+(?:x\d+)?\s*$/;
+      const alt = isWiki
+        ? wikiParts
+            .split(/\\?\|/) // in a table the separator is written \|
+            .slice(1)
+            .filter((part) => !size.test(part))
+            .join(" ")
+            .trim()
+        : mdAlt.replace(/(?:^|\\?\|)\s*\d+(?:x\d+)?\s*$/, "").trim();
       return [{
         path,
         file: this.findLocalFile(path, sourcePath, !isWiki),

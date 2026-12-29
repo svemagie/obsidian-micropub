@@ -108,6 +108,13 @@ function findCode(body: string): Array<[number, number]> {
   return ranges.filter(([from, to]) => from >= end && ((end = to), true));
 }
 
+/** One byte per character, 1 where it lies in one of the ranges. */
+function flags(ranges: Array<[number, number]>, length: number): Uint8Array {
+  const result = new Uint8Array(length);
+  for (const [from, to] of ranges) result.fill(1, from, to);
+  return result;
+}
+
 const HOLD_OPEN = "\uE000";
 const HOLD_CLOSE = "\uE001";
 
@@ -122,45 +129,49 @@ export function protectCode(body: string): {
   text: string;
   restore: (s: string) => string;
 } {
-  let text = body;
-  let code = findCode(text);
-  // Characters that were code in the note as written. Removing a comment can
-  // make other text look like code; that must not shield a comment.
-  let wasCode = new Uint8Array(text.length);
-  for (const [from, to] of code) wasCode.fill(1, from, to);
+  // Stands where a comment was, so the text after it does not move to the
+  // start of the line and turn into an indented code block
+  let mark = 0xe010;
+  while (body.includes(String.fromCharCode(mark))) mark++;
+  const gap = String.fromCharCode(mark);
 
-  // Removing a comment can also end code, so repeat until nothing is left
+  let marked = body; // comments replaced by `gap`
+  let text = body; // comments removed: what will be published
+  let code = findCode(text);
+
+  // Removing a comment changes what is code, so repeat until none is left
   for (let pass = 0; ; pass++) {
-    const kept: Array<[number, number]> = [];
-    let pos = 0; // start of the text not yet kept
+    const markedCode = pass === 0 ? code : findCode(marked);
+    const inMarked = flags(markedCode, marked.length);
+    const inText = flags(code, text.length);
+
+    let out = "";
+    let pos = 0; // start of the part not yet copied
     let search = 0;
-    let next = 0; // next code range
+    let gaps = 0; // gaps before `counted`
+    let counted = 0;
+    let range = 0;
     for (;;) {
-      const open = text.indexOf("%%", search);
+      const open = marked.indexOf("%%", search);
       if (open === -1) break;
-      while (next < code.length && code[next][1] <= open) next++;
-      if (
-        pass < 20 && next < code.length && code[next][0] <= open + 1 &&
-        wasCode[open]
-      ) {
+      for (; counted < open; counted++) if (marked[counted] === gap) gaps++;
+      // Kept only if it is code both with the gap and in the published text
+      if (pass < 200 && inMarked[open] && inText[open - gaps]) {
         search = open + 1;
         continue;
       }
-      const close = text.indexOf("%%", open + 2);
-      kept.push([pos, open]);
-      pos = search = close === -1 ? text.length : close + 2;
+      const close = marked.indexOf("%%", open + 2);
+      const end = close === -1 ? marked.length : close + 2;
+      out += marked.slice(pos, open) + gap;
+      pos = search = end;
+      // Code that starts in the comment and runs past it was no code at all:
+      // look at the rest afresh
+      while (range < markedCode.length && markedCode[range][1] <= end) range++;
+      if (range < markedCode.length && markedCode[range][0] < end) break;
     }
-    if (kept.length === 0) break;
-    kept.push([pos, text.length]);
-
-    const flags = new Uint8Array(text.length);
-    let length = 0;
-    for (const [from, to] of kept) {
-      flags.set(wasCode.subarray(from, to), length);
-      length += to - from;
-    }
-    text = kept.map(([from, to]) => text.slice(from, to)).join("");
-    wasCode = flags.subarray(0, length);
+    if (pos === 0) break;
+    marked = out + marked.slice(pos);
+    text = marked.split(gap).join("");
     code = findCode(text);
   }
 
@@ -202,10 +213,17 @@ export function findLocalImages(markdown: string): string[] {
     for (const token of tokens) {
       if (token.type === "image") add(token.attrGet("src"));
       if (token.type === "html_block" || token.type === "html_inline") {
-        const html = token.content.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
-        for (const m of html.matchAll(
-          /<img\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
-        )) add((m[1] ?? m[2] ?? m[3]).trim());
+        // Leave out comments and elements whose content is plain text
+        const html = token.content
+          .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
+          .replace(/<(textarea|script|style|title)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, "");
+        for (const tag of html.matchAll(/<img\b((?:"[^"]*"|'[^']*'|[^'">])*)>/gi)) {
+          for (const m of tag[1].matchAll(
+            /([^\s=/"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+)))?/g,
+          )) {
+            if (m[1].toLowerCase() === "src") add((m[2] ?? m[3] ?? m[4] ?? "").trim());
+          }
+        }
       }
       if (token.children) visit(token.children);
     }
