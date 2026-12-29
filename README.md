@@ -14,7 +14,8 @@ Forked and generalised from https://github.com/otaviocc/obsidian-microblog.
 - **Article vs. note** — auto-detected from frontmatter; override with `postType`
 - **Digital Garden stage mapping** — Obsidian tags `#garden/plant`, `#garden/cultivate`, etc. become a `gardenStage` property on the published post
 - **Create + Update** — if the note has an `mp-url` frontmatter key, Publish updates the existing post instead of creating a new one
-- **Image upload** — local images (`![[file.png]]` and `![alt](path)`) are uploaded to the media endpoint and rewritten to remote URLs in the post content
+- **Image upload** — local images (`![[file.png]]` and `![alt](path)`) are uploaded to the media endpoint and rewritten to remote URLs in the post content; display sizes (`![[file.png|300]]`) are dropped. If an image is missing or fails to upload, nothing is sent
+- **Obsidian markup** — `%%comments%%` are removed before sending, `==highlights==` become `<mark>`, callouts become quotes with a bold title; code is left as written
 - **WikiLink resolution** — `[[Note Name]]` links in the body are resolved to their published blog URLs via `mp-url` frontmatter
 - **Interaction posts** — bookmark, like, reply, repost using standard Micropub properties
 - **AI disclosure** — `ai-text-level`, `ai-tools`, etc. pass through as Micropub properties
@@ -23,6 +24,8 @@ Forked and generalised from https://github.com/otaviocc/obsidian-microblog.
 ---
 
 ## Installation
+
+Desktop only: sign-in uses Node's `crypto`, which Obsidian mobile does not have.
 
 ### Manual
 
@@ -146,7 +149,7 @@ mp-url: "https://example.com/articles/2026/on-building-in-public"
 
 If no `postType` is set: a note with a `title` or `name` field publishes as an article; a note without one publishes as a note.
 
-**Draft / publish workflow:** every note defaults to `draft` unless you explicitly set `post-status: published`. When a draft is successfully submitted, the local frontmatter is left unchanged (status stays `draft`). When published, `post-status: published` is written back to the note.
+**Draft / publish workflow:** every new post defaults to `draft` unless you explicitly set `post-status: published`. Updating a post without `post-status` leaves its status on the server unchanged. When a draft is successfully submitted, the local frontmatter is left unchanged (status stays `draft`). When published, `post-status: published` is written back to the note.
 
 ### Content
 
@@ -228,6 +231,7 @@ ai-tools: "Claude"
 ```bash
 npm run dev    # watch mode with inline sourcemaps
 npm run build  # production bundle (minified)
+bun test       # publish flow against a stubbed Obsidian
 ```
 
 ### Architecture
@@ -238,12 +242,13 @@ src/
   types.ts              Shared interfaces and constants
   MicropubClient.ts     Low-level HTTP (create, update, upload, discover)
   Publisher.ts          Orchestrates publish flow (parse → upload → send → write-back)
+  markdown.ts           Strips comments, converts Obsidian-only markup
   IndieAuth.ts          PKCE IndieAuth sign-in via GitHub Pages relay
   SettingsTab.ts        Obsidian settings UI
   SyndicationDialog.ts  Pre-publish dialog to select syndication targets
   i18n.ts               t() helper — locale detection and string lookup
   lang/
-    en.ts               English strings (source of truth, 63 keys)
+    en.ts               English strings (source of truth, 64 keys)
     de.ts               German strings
 ```
 

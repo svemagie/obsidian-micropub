@@ -183,7 +183,8 @@ export class MicropubClient {
         resp.headers?.["location"] ||
         resp.headers?.["Location"] ||
         (resp.json as { url?: string })?.url;
-      if (location) return location;
+      // A Location header may be relative to the endpoint
+      if (location) return new URL(location, endpoint).href;
     }
 
     throw new Error(
